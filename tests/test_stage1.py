@@ -12,12 +12,14 @@ from pathlib import Path
 
 from actions import register_all_actions
 from audio.mic import compute_rms, downsample_pcm
+from audio.stt import record_until_silence
 from audio.tts import VoiceSpeaker
 from audio.wake_word import contains_wake_word, normalize_phrase, strip_wake_word
 from brain.intent import clean_utterance, parse_intent
 from core.config import load_config
 from core.dispatcher import CommandDispatcher
 from core.registry import registry
+from core.state import AssistantMode, AssistantState
 from main import run_voice_mode
 
 
@@ -107,6 +109,22 @@ class JarvisCoreTests(unittest.TestCase):
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 self.assertEqual(run_voice_mode(config, logger), 0)
+
+    def test_state_turn_snapshot_and_quiet_record_fallback(self) -> None:
+        state = AssistantState(AssistantMode.IDLE_WAKE)
+        snap = state.record_turn("hello", "Hello. How can I help?", "greeting", 0.98, "vosk")
+        self.assertEqual(snap.seq, 1)
+        self.assertEqual(state.snapshot_turn()["heard"], "hello")
+
+        class QuietMic:
+            def __init__(self) -> None:
+                self.items = [array("h", [12] * 160).tobytes(), array("h", [15] * 160).tobytes()]
+
+            def read_chunk(self, timeout: float = 0.3) -> bytes | None:
+                return self.items.pop(0) if self.items else None
+
+        pcm = record_until_silence(QuietMic(), speech_threshold=45.0, max_seconds=0.15)  # type: ignore[arg-type]
+        self.assertEqual(len(pcm), 640)
 
 
 if __name__ == "__main__":

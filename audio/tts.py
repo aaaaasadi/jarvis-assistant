@@ -39,8 +39,20 @@ class VoiceSpeaker:
         except ImportError:
             return False
 
+        com_init = False
         try:
-            # Creating/disposing pyttsx3 inside the lock avoids Windows COM thread issues.
+            import pythoncom
+
+            pythoncom.CoInitialize()
+            com_init = True
+        except Exception:
+            pass
+
+        engine: Any = None
+        try:
+            # Clear pyttsx3's global cache so each thread creates a COM-safe instance.
+            if hasattr(pyttsx3, "_activeEngines"):
+                pyttsx3._activeEngines.pop(None, None)
             engine = pyttsx3.init()
             engine.setProperty("rate", self.rate)
             self._engine = engine
@@ -53,6 +65,16 @@ class VoiceSpeaker:
             return False
         finally:
             self._engine = None
+            if hasattr(pyttsx3, "_activeEngines"):
+                pyttsx3._activeEngines.pop(None, None)
+            del engine
+            if com_init:
+                try:
+                    import pythoncom
+
+                    pythoncom.CoUninitialize()
+                except Exception:
+                    pass
 
     def _speak_windows_sapi(self, text: str) -> None:
         safe_text = text.replace("'", "''")

@@ -20,8 +20,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "wake_word_aliases": ["hey jarvis", "ok jarvis", "okay jarvis"],
     "mic_device": None,
     "sample_rate": 16000,
-    "mic_sensitivity": 1.8,
-    "min_speech_rms": 220,
+    "mic_sensitivity": 1.6,
+    "min_speech_rms": 45,
     "listen_timeout_seconds": 6.0,
     "silence_timeout_seconds": 1.2,
     "wake_beep": True,
@@ -50,8 +50,8 @@ class JarvisConfig:
     )
     mic_device: int | str | None = None
     sample_rate: int = 16000
-    mic_sensitivity: float = 1.8
-    min_speech_rms: int = 220
+    mic_sensitivity: float = 1.6
+    min_speech_rms: int = 45
     listen_timeout_seconds: float = 6.0
     silence_timeout_seconds: float = 1.2
     wake_beep: bool = True

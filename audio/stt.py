@@ -151,6 +151,7 @@ def record_until_silence(
 ) -> bytes:
     """Record spoken audio until silence_seconds of quiet after speech, or max_seconds."""
     chunks: list[bytes] = list(initial_chunks or [])
+    fallback_chunks: list[bytes] = []
     pre_speech: deque[bytes] = deque(maxlen=3)
     speech_started = bool(initial_chunks)
 
@@ -169,6 +170,9 @@ def record_until_silence(
             continue
 
         rms = compute_rms(chunk)
+        if not speech_started:
+            fallback_chunks.append(chunk)
+
         if rms >= speech_threshold:
             if not speech_started:
                 speech_started = True
@@ -184,6 +188,9 @@ def record_until_silence(
             else:
                 pre_speech.append(chunk)
 
+    # If the user spoke softly below RMS threshold, still let Vosk decode what was heard.
+    if not chunks and fallback_chunks:
+        return b"".join(fallback_chunks)
     return b"".join(chunks)
 
 

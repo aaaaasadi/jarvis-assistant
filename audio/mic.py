@@ -228,8 +228,8 @@ class MicrophoneStream:
 def calibrate_ambient_noise(
     mic: MicrophoneStream,
     duration_sec: float = 0.8,
-    sensitivity: float = 1.8,
-    min_rms: int = 220,
+    sensitivity: float = 1.6,
+    min_rms: int = 45,
 ) -> float:
     """Measure room noise at startup and return a speech detection RMS threshold."""
     chunks_needed = max(3, int(duration_sec * 1000 / mic.chunk_ms))
@@ -245,7 +245,8 @@ def calibrate_ambient_noise(
 
     # Median ignores a brief bump or click during startup calibration.
     noise_floor = statistics.median(rms_values)
-    return max(float(min_rms), noise_floor * sensitivity)
+    # Keep threshold sensible even in noisy rooms or quiet headset mics.
+    return max(float(min_rms), min(600.0, noise_floor * sensitivity))
 
 
 def run_mic_check(config: JarvisConfig) -> int:

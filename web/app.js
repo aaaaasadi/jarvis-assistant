@@ -44,9 +44,14 @@
   const state = {
     hudState: "standby", // standby | listening | thinking | speaking | muted
     bridgeOnline: false,
+    bridgeVoiceActive: false,
+    lastBridgeTurnSeq: 0,
     ttsEnabled: true,
+    convoMode: true,
     wakeMode: false,
     muted: false,
+    lastVoiceSession: false,
+    isSpeaking: false,
     lastReply: "",
     pendingConfirm: null,
     activeTab: "notes",
@@ -73,6 +78,7 @@
     hudClock: $("hudClock"),
     hudDate: $("hudDate"),
     ttsToggleBtn: $("ttsToggleBtn"),
+    convoToggleBtn: $("convoToggleBtn"),
     wakeToggleBtn: $("wakeToggleBtn"),
     muteBtn: $("muteBtn"),
     bridgeHelpBtn: $("bridgeHelpBtn"),
@@ -203,9 +209,17 @@
       if (!res.ok) throw new Error("Bridge status failed");
       const data = await res.json();
       state.bridgeOnline = true;
+      state.bridgeVoiceActive = Boolean(data.voice_active);
       el.bridgeDot.className = "status-dot online";
-      el.bridgeLabel.textContent = "WINDOWS BRIDGE LIVE";
-      el.bridgeHint.textContent = `Connected to local Python backend (${data.mode || "ready"}).`;
+      el.bridgeLabel.textContent = state.bridgeVoiceActive
+        ? "WINDOWS BRIDGE + MIC LIVE"
+        : "WINDOWS BRIDGE LIVE";
+      el.bridgeHint.textContent = state.bridgeVoiceActive
+        ? 'Offline Vosk wake word "Jarvis" & mic bridge active.'
+        : data.model_ready
+          ? `Connected to Python backend (${data.mode || "ready"}).`
+          : 'Bridge online. Run "python main.py --setup-model" for offline mic.';
+
       if (data.telemetry) {
         el.sysSourceTag.textContent = "WINDOWS OS";
         el.metricCpu.textContent = data.telemetry.cpu || el.metricCpu.textContent;
@@ -213,9 +227,32 @@
         el.metricBattery.textContent = data.telemetry.battery || el.metricBattery.textContent;
         el.metricPlatform.textContent = data.telemetry.os || "WINDOWS";
       }
+
+      if (data.last_turn && data.last_turn.seq > state.lastBridgeTurnSeq) {
+        if (state.lastBridgeTurnSeq > 0 && data.last_turn.heard) {
+          el.heardText.textContent = data.last_turn.heard;
+          const links = data.last_turn.url ? [{ label: "Open Link", url: data.last_turn.url }] : [];
+          showReply(
+            data.last_turn.reply,
+            data.last_turn.intent || "voice",
+            data.last_turn.confidence ?? 0.9,
+            "Windows Voice",
+            links
+          );
+          appendLog(
+            data.last_turn.heard,
+            data.last_turn.intent || "voice",
+            data.last_turn.confidence ?? 0.9,
+            data.last_turn.reply,
+            "Windows Voice"
+          );
+        }
+        state.lastBridgeTurnSeq = data.last_turn.seq;
+      }
       return true;
     } catch {
       state.bridgeOnline = false;
+      state.bridgeVoiceActive = false;
       el.bridgeDot.className = "status-dot";
       el.bridgeLabel.textContent = "BROWSER MODE";
       el.bridgeHint.textContent = "Local Python bridge offline (Browser Mode active).";
@@ -263,32 +300,58 @@
     if ("speechSynthesis" in window) {
       window.speechSynthesis.cancel();
     }
+    state.isSpeaking = false;
     state.speechPulse = 0;
     if (!state.muted && state.hudState === "speaking") {
       setHudState("standby");
     }
   }
 
-  function speak(text) {
+  function scheduleConvoFollowUp() {
+    if (state.muted || !state.lastVoiceSession) return;
+    if (state.convoMode && !state.wakeMode) {
+      setTimeout(() => {
+        if (!state.muted && !state.isSpeaking && state.convoMode && state.hudState === "standby") {
+          startListening(false);
+        }
+      }, 280);
+    } else if (state.wakeMode && !state.muted) {
+      startListening(true);
+    }
+  }
+
+  function speak(text, allowFollowUp = false) {
     state.lastReply = text;
-    if (!state.ttsEnabled || !("speechSynthesis" in window)) return;
+    if (!state.ttsEnabled || !("speechSynthesis" in window)) {
+      if (allowFollowUp) scheduleConvoFollowUp();
+      return;
+    }
     try {
       window.speechSynthesis.cancel();
       const utter = new SpeechSynthesisUtterance(text);
       utter.rate = 1.03;
       utter.pitch = 0.95;
       utter.onstart = () => {
+        state.isSpeaking = true;
         state.speechPulse = 1;
         if (!state.muted) setHudState("speaking");
       };
       utter.onend = () => {
+        state.isSpeaking = false;
         state.speechPulse = 0;
         if (!state.muted && state.hudState === "speaking") {
           setHudState("standby");
         }
+        if (allowFollowUp) scheduleConvoFollowUp();
+      };
+      utter.onerror = () => {
+        state.isSpeaking = false;
+        state.speechPulse = 0;
+        if (!state.muted) setHudState("standby");
       };
       window.speechSynthesis.speak(utter);
     } catch {
+      state.isSpeaking = false;
       state.speechPulse = 0;
     }
   }
@@ -971,10 +1034,11 @@
   }
 
   // MAIN COMMAND PIPELINE
-  async function handleCommand(rawText) {
+  async function handleCommand(rawText, fromVoice = false) {
     const raw = rawText.trim();
     if (!raw) return;
 
+    state.lastVoiceSession = fromVoice;
     state.history.unshift(raw);
     state.history = state.history.slice(0, 30);
     state.historyIdx = -1;
@@ -987,8 +1051,17 @@
     if (!cleaned) {
       const msg = "Yes? Tell me what you want to do.";
       showReply(msg, "wake_only", 1.0, state.bridgeOnline ? "Bridge" : "Browser");
-      speak(msg);
-      if (!state.muted) setHudState("standby");
+      speak(msg, fromVoice);
+      if (!state.muted && !state.isSpeaking) setHudState("standby");
+      return;
+    }
+
+    if (fromVoice && /^(bye|goodbye|that'?s all|stop listening|end conversation)$/i.test(cleaned)) {
+      state.lastVoiceSession = false;
+      const msg = "Standing by.";
+      showReply(msg, "sleep", 1.0, "HUD");
+      speak(msg, false);
+      if (!state.muted && !state.isSpeaking) setHudState("standby");
       return;
     }
 
@@ -998,34 +1071,36 @@
       if (/^(yes|confirm|yeah|sure|do it|ok)$/.test(lower)) {
         const pending = state.pendingConfirm;
         setConfirmation(null);
-        await sendToBridge(pending.command, true);
+        await sendToBridge(pending.command, true, fromVoice);
         return;
       }
       if (/^(no|cancel|never mind|stop)$/.test(lower)) {
         setConfirmation(null);
         showReply("Cancelled.", "cancelled", 1.0, "Bridge");
-        speak("Cancelled.");
-        setHudState("standby");
+        speak("Cancelled.", fromVoice);
+        if (!state.isSpeaking) setHudState("standby");
         return;
       }
     }
 
     // Try local Windows Bridge first if connected
     if (state.bridgeOnline) {
-      const handled = await sendToBridge(cleaned, false);
+      const handled = await sendToBridge(cleaned, false, fromVoice);
       if (handled) return;
     }
 
     const res = await executeBrowserCommand(cleaned);
     showReply(res.reply, res.intent, res.confidence, "Browser", res.links || []);
     appendLog(cleaned, res.intent, res.confidence, res.reply, "Browser");
-    if (!res.silent) speak(res.reply);
-    if (state.hudState === "thinking") {
+    const allowFollowUp =
+      fromVoice && !res.silent && !["stop_tts", "privacy_mute"].includes(res.intent);
+    if (!res.silent) speak(res.reply, allowFollowUp);
+    if (state.hudState === "thinking" && !state.isSpeaking) {
       setHudState(state.muted ? "muted" : "standby");
     }
   }
 
-  async function sendToBridge(text, confirmed) {
+  async function sendToBridge(text, confirmed, fromVoice = false) {
     try {
       const res = await fetch(`${BRIDGE_BASE}/api/command`, {
         method: "POST",
@@ -1044,11 +1119,16 @@
         setConfirmation(null);
       }
 
+      if (data.seq) state.lastBridgeTurnSeq = data.seq;
       const links = data.url ? [{ label: "Open Link", url: data.url }] : [];
       showReply(data.reply, data.intent || "windows_action", data.confidence ?? 0.9, "Windows", links);
       appendLog(text, data.intent || "windows_action", data.confidence ?? 0.9, data.reply, "Windows");
-      if (!data.spoken_already) speak(data.reply);
-      if (state.hudState === "thinking") setHudState(state.muted ? "muted" : "standby");
+      if (!data.spoken_already) {
+        speak(data.reply, fromVoice && !["exit", "sleep", "mute_mic"].includes(data.intent));
+      } else if (fromVoice && !["exit", "sleep", "mute_mic"].includes(data.intent)) {
+        scheduleConvoFollowUp();
+      }
+      if (state.hudState === "thinking" && !state.isSpeaking) setHudState(state.muted ? "muted" : "standby");
       checkBridge();
       return true;
     } catch {
@@ -1058,45 +1138,17 @@
     }
   }
 
-  // BROWSER VOICE RECOGNITION + REAL AUDIO VISUALIZER
+  // VOICE INPUT (OFFLINE WINDOWS BRIDGE MIC + BROWSER SPEECH API)
   const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
   let recognition = null;
-  let micStream = null;
-  let analyser = null;
-  let freqBins = null;
 
-  async function startMicVisualizer() {
-    if (micStream || !navigator.mediaDevices?.getUserMedia) return;
-    try {
-      micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const ctx = getAudioContext();
-      if (!ctx) return;
-      const src = ctx.createMediaStreamSource(micStream);
-      analyser = ctx.createAnalyser();
-      analyser.fftSize = 128;
-      src.connect(analyser);
-      freqBins = new Uint8Array(analyser.frequencyBinCount);
-    } catch {
-      // Visual ring falls back smoothly if mic permission is denied.
-    }
-  }
-
-  function stopMicVisualizer() {
-    if (micStream) {
-      micStream.getTracks().forEach((t) => t.stop());
-      micStream = null;
-    }
-    analyser = null;
-    freqBins = null;
-    state.audioLevel = 0;
-  }
-
-  function setMuted(muted) {
+  async function setMuted(muted) {
     state.muted = muted;
     el.muteBtn.classList.toggle("active", muted);
     el.muteBtn.textContent = muted ? "UNMUTE MIC" : "MUTE MIC";
     if (muted) {
       state.wakeMode = false;
+      state.lastVoiceSession = false;
       el.wakeToggleBtn.classList.remove("active");
       el.wakeToggleBtn.textContent = "WAKE: OFF";
       if (recognition) {
@@ -1104,11 +1156,66 @@
           recognition.abort();
         } catch {}
       }
-      stopMicVisualizer();
       stopSpeaking();
       setHudState("muted");
     } else {
       setHudState("standby");
+    }
+
+    if (state.bridgeOnline) {
+      try {
+        await fetch(`${BRIDGE_BASE}/api/mute`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ muted }),
+        });
+      } catch {}
+    }
+  }
+
+  async function listenViaBridge() {
+    if (state.muted) return;
+    stopSpeaking();
+    setHudState("listening", "LISTENING // WINDOWS MIC");
+    el.heardText.textContent = "Listening on Windows microphone...";
+    state.lastVoiceSession = true;
+
+    try {
+      const res = await fetch(`${BRIDGE_BASE}/api/listen`, { method: "POST" });
+      if (!res.ok) throw new Error("Bridge listen failed");
+      const data = await res.json();
+      if (data.seq) state.lastBridgeTurnSeq = data.seq;
+
+      if (data.heard) {
+        el.heardText.textContent = data.heard;
+      }
+      const links = data.url ? [{ label: "Open Link", url: data.url }] : [];
+      showReply(
+        data.reply || "I did not catch anything.",
+        data.intent || "voice",
+        data.confidence ?? 0.0,
+        "Windows Mic",
+        links
+      );
+      if (data.heard) {
+        appendLog(data.heard, data.intent || "voice", data.confidence ?? 0.85, data.reply, "Windows Mic");
+      }
+
+      const stopAfter = ["no_speech", "timeout", "muted", "exit", "sleep", "voice_unavailable"].includes(
+        data.intent
+      );
+      if (!data.spoken_already && data.reply) {
+        speak(data.reply, !stopAfter && state.convoMode);
+      } else if (!stopAfter && state.convoMode && !state.muted) {
+        setHudState("standby");
+        scheduleConvoFollowUp();
+      } else {
+        setHudState(state.muted ? "muted" : "standby");
+      }
+      checkBridge();
+    } catch {
+      setHudState("standby");
+      showReply("Could not reach local Windows mic bridge.", "bridge_error", 0.0, "HUD");
     }
   }
 
@@ -1117,9 +1224,20 @@
       showReply("Privacy mute is active. Click UNMUTE MIC first.", "muted", 1.0, "HUD");
       return;
     }
+
+    // Prefer local offline Windows mic whenever the Python voice bridge is live.
+    if (!continuousWake && state.bridgeVoiceActive) {
+      await listenViaBridge();
+      return;
+    }
+
     if (!SpeechRec) {
+      if (state.bridgeOnline) {
+        await listenViaBridge();
+        return;
+      }
       showReply(
-        "Browser speech recognition requires Chrome or Edge. Type your command below or run the Windows offline Vosk bridge.",
+        "This browser lacks Web Speech API. Type below or run `.\\.venv\\Scripts\\python.exe main.py --ui` for offline Windows mic support.",
         "speech_unsupported",
         1.0,
         "HUD"
@@ -1129,7 +1247,6 @@
     }
 
     stopSpeaking();
-    await startMicVisualizer();
 
     if (recognition) {
       try {
@@ -1141,6 +1258,7 @@
     recognition.lang = "en-US";
     recognition.interimResults = true;
     recognition.continuous = continuousWake;
+    let gotFinal = false;
 
     recognition.onstart = () => {
       setHudState(continuousWake ? "standby" : "listening");
@@ -1148,6 +1266,7 @@
     };
 
     recognition.onresult = (event) => {
+      if (state.isSpeaking) return;
       let interim = "";
       let finalText = "";
       for (let i = event.resultIndex; i < event.results.length; i++) {
@@ -1161,39 +1280,78 @@
       }
 
       if (finalText.trim()) {
+        gotFinal = true;
         const text = finalText.trim();
         if (continuousWake) {
           if (/\bjarvis\b/i.test(text)) {
             const after = stripNaturalFiller(text);
-            if (after) handleCommand(text);
+            if (after) handleCommand(text, true);
             else {
               playChime(960, 0.11);
-              speak("Yes?");
+              speak("Yes?", true);
             }
           }
         } else {
-          handleCommand(text);
+          handleCommand(text, true);
         }
       }
     };
 
-    recognition.onerror = (event) => {
-      if (event.error === "not-allowed") {
-        showReply("Microphone permission denied in browser.", "mic_denied", 1.0, "HUD");
-        setMuted(true);
+    recognition.onerror = async (event) => {
+      const err = event.error || "unknown";
+      if (err === "not-allowed" || err === "service-not-allowed") {
+        if (state.bridgeVoiceActive) {
+          await listenViaBridge();
+          return;
+        }
+        showReply(
+          "Browser microphone blocked or speech service unavailable. Allow mic access or run `python main.py --ui` for offline Vosk.",
+          "mic_denied",
+          0.0,
+          "HUD"
+        );
+        if (err === "not-allowed") setMuted(true);
+        else setHudState("standby");
+        return;
+      }
+
+      if (err === "network" || err === "audio-capture") {
+        if (state.bridgeVoiceActive) {
+          await listenViaBridge();
+          return;
+        }
+        showReply(
+          err === "network"
+            ? "Browser Speech API failed (network error). Run `python main.py --ui` for 100% offline Vosk voice control."
+            : "No microphone audio captured. Check Windows default recording device or run `python main.py --check-mic`.",
+          `mic_${err}`,
+          0.0,
+          "HUD"
+        );
+        setHudState("standby");
+        return;
+      }
+
+      if (err === "no-speech" && !continuousWake) {
+        state.lastVoiceSession = false;
+        showReply("No speech heard. Tap the core orb and speak clearly.", "no_speech", 0.0, "HUD");
+        setHudState("standby");
       } else if (!continuousWake) {
         setHudState("standby");
       }
     };
 
     recognition.onend = () => {
-      if (state.wakeMode && !state.muted) {
-        try {
-          recognition.start();
-        } catch {}
-      } else {
-        stopMicVisualizer();
-        if (state.hudState === "listening") setHudState("standby");
+      if (state.wakeMode && !state.muted && !state.isSpeaking) {
+        setTimeout(() => {
+          if (state.wakeMode && !state.muted && !state.isSpeaking) {
+            try {
+              recognition.start();
+            } catch {}
+          }
+        }, 250);
+      } else if (!gotFinal && state.hudState === "listening") {
+        setHudState("standby");
       }
     };
 
@@ -1217,10 +1375,8 @@
       const cy = h / 2;
       ctx.clearRect(0, 0, w, h);
 
-      if (analyser && freqBins) {
-        analyser.getByteFrequencyData(freqBins);
-        const avg = freqBins.reduce((a, b) => a + b, 0) / freqBins.length;
-        state.audioLevel = state.audioLevel * 0.72 + (avg / 255) * 0.28;
+      if (state.hudState === "listening") {
+        state.audioLevel = 0.25 + Math.abs(Math.sin(angle * 6)) * 0.42;
       } else if (state.hudState === "speaking") {
         state.audioLevel = 0.28 + Math.abs(Math.sin(angle * 7)) * 0.35;
       } else if (state.hudState === "thinking") {
@@ -1274,9 +1430,7 @@
       const bars = 48;
       for (let i = 0; i < bars; i++) {
         const theta = (i / bars) * Math.PI * 2 + angle * 0.2;
-        const binVal = freqBins
-          ? freqBins[i % freqBins.length] / 255
-          : state.audioLevel * (0.45 + 0.55 * Math.abs(Math.sin(angle * 4 + i * 0.6)));
+        const binVal = state.audioLevel * (0.45 + 0.55 * Math.abs(Math.sin(angle * 4 + i * 0.6)));
         const barLen = 8 + binVal * 34;
         const r0 = 104;
         const r1 = r0 + barLen;
@@ -1354,6 +1508,12 @@
     el.ttsToggleBtn.classList.toggle("active", state.ttsEnabled);
     el.ttsToggleBtn.textContent = state.ttsEnabled ? "VOICE: ON" : "VOICE: OFF";
     if (!state.ttsEnabled) stopSpeaking();
+  });
+
+  el.convoToggleBtn.addEventListener("click", () => {
+    state.convoMode = !state.convoMode;
+    el.convoToggleBtn.classList.toggle("active", state.convoMode);
+    el.convoToggleBtn.textContent = state.convoMode ? "CONVO: ON" : "CONVO: OFF";
   });
 
   el.wakeToggleBtn.addEventListener("click", () => {
@@ -1457,5 +1617,5 @@
 
   setInterval(updateClock, 1000);
   setInterval(tickTimers, 500);
-  setInterval(checkBridge, 10000);
+  setInterval(checkBridge, 2500);
 })();

@@ -179,11 +179,19 @@ class WakeWordDetector:
         self,
         mic: MicrophoneStream,
         stop_check: Any = None,
+        manual_trigger: Any = None,
     ) -> WakeDetection | None:
-        """Block until the wake word is heard or stop_check() returns True."""
+        """Block until the wake word is heard, manual_trigger fires, or stop_check is True."""
         while True:
             if stop_check and stop_check():
                 return None
+            if manual_trigger and manual_trigger.is_set():
+                manual_trigger.clear()
+                self._reset_recognizer()
+                self._pre_roll.clear()
+                self._silence_chunks = 0
+                self._in_sleep_gate = False
+                return WakeDetection(utterance_chunks=[], matched_text="__manual__")
 
             chunk = mic.read_chunk(timeout=0.3)
             if chunk is None:
