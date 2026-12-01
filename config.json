@@ -1,0 +1,38 @@
+{
+  "wake_word": "jarvis",
+  "wake_word_aliases": [
+    "hey jarvis",
+    "ok jarvis",
+    "okay jarvis"
+  ],
+  "mic_device": null,
+  "sample_rate": 16000,
+  "mic_sensitivity": 1.8,
+  "min_speech_rms": 220,
+  "listen_timeout_seconds": 6.0,
+  "silence_timeout_seconds": 1.2,
+  "wake_beep": true,
+  "vosk_model_path": "models/vosk-model-small-en-us-0.15",
+  "vosk_model_url": "https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip",
+  "stt_fallback_online": true,
+  "stt_confidence_threshold": 0.65,
+  "privacy_mute": false,
+  "voice_speed": 175,
+  "llm_enabled": false,
+  "llm_model": "qwen2.5:1.5b",
+  "confirm_dangerous_actions": true,
+  "app_aliases": {
+    "my editor": "visual studio code",
+    "browser": "google chrome"
+  },
+  "website_shortcuts": {
+    "youtube": "https://www.youtube.com",
+    "gmail": "https://mail.google.com",
+    "github": "https://github.com",
+    "whatsapp": "https://web.whatsapp.com",
+    "instagram": "https://www.instagram.com",
+    "linkedin": "https://www.linkedin.com",
+    "maps": "https://maps.google.com"
+  },
+  "log_file": "data/jarvis.log"
+}
