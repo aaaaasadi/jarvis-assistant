@@ -1,11 +1,10 @@
-"""Jarvis - Offline-first Windows Voice Assistant (Stage 1).
+"""Jarvis - Offline-first Windows Voice Assistant.
 
-Stage 1 capabilities:
-- Project configuration and interaction logging
-- Windows microphone check and ambient noise calibration
-- Low-CPU offline wake-word detection ("Jarvis")
-- Offline speech-to-text (Vosk) with optional free Google fallback
-- Text-input debug mode (--text) to test without a microphone
+Supports:
+- Voice mode with offline wake word ("Jarvis") + Vosk STT + conversation window
+- Futuristic Web HUD + Windows Bridge (--ui)
+- Text-input debug mode (--text) to test brain & actions without a microphone
+- Microphone check (--check-mic) and one-time model setup (--setup-model)
 """
 
 from __future__ import annotations
@@ -13,64 +12,27 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+import time
 
 from audio.mic import MicrophoneStream, calibrate_ambient_noise, run_mic_check
 from audio.model_manager import ensure_vosk_model, load_vosk_model
-from audio.stt import SpeechToText, capture_command_after_wake
-from audio.wake_word import WakeWordDetector, strip_wake_word
+from audio.stt import SpeechToText, capture_command_after_wake, record_until_silence
+from audio.tts import VoiceSpeaker
+from audio.wake_word import WakeWordDetector
 from core.config import JarvisConfig, load_config
-from core.logger import log_interaction, setup_logger
+from core.dispatcher import CommandDispatcher
+from core.logger import setup_logger
 from core.state import AssistantMode, AssistantState
-
-
-def process_input_text(
-    raw_text: str,
-    config: JarvisConfig,
-    logger: logging.Logger,
-    engine: str = "text",
-    confidence: float = 1.0,
-    strip_wake: bool = True,
-) -> str:
-    """Normalize a heard/typed command and print/log it (Stage 1 output)."""
-    cleaned = (
-        strip_wake_word(
-            raw_text,
-            wake_word=config.wake_word,
-            aliases=config.wake_word_aliases,
-            fuzzy_first_word=False,
-        )
-        if strip_wake
-        else raw_text.strip()
-    )
-
-    if not cleaned:
-        log_interaction(
-            logger=logger,
-            heard=raw_text,
-            intent="wake_only",
-            confidence=confidence,
-            result="No command after wake word",
-            engine=engine,
-        )
-        return ""
-
-    # Stage 1 goal: cleanly print what Jarvis heard (later stages route to brain/actions).
-    print(cleaned)
-    log_interaction(
-        logger=logger,
-        heard=cleaned,
-        intent="stage1_print",
-        confidence=confidence,
-        result="printed",
-        engine=engine,
-    )
-    return cleaned
+from ui.web_hud import start_hud_server
 
 
 def run_text_debug_mode(config: JarvisConfig, logger: logging.Logger) -> int:
     """Run an interactive keyboard loop so you can test Jarvis without a mic."""
-    print("=== Jarvis Text Debug Mode (Stage 1) ===")
-    print("Type commands like 'jarvis hello' or 'hello'. Type 'quit' to exit.\n")
+    speaker = VoiceSpeaker(rate=config.voice_speed, muted=True, logger=logger)
+    dispatcher = CommandDispatcher(config=config, logger=logger, speaker=speaker)
+
+    print("=== Jarvis Text Debug Mode ===")
+    print("Type commands like 'jarvis open youtube', 'what is 25 times 14', or 'quit'.\n")
 
     while True:
         try:
@@ -81,22 +43,46 @@ def run_text_debug_mode(config: JarvisConfig, logger: logging.Logger) -> int:
 
         if not raw:
             continue
-        if raw.lower() in {"quit", "exit"}:
-            print("Goodbye.")
+
+        res = dispatcher.dispatch(raw, engine="text", stt_confidence=1.0, speak_reply=False)
+        print(f"Jarvis> {res.reply}")
+        if res.should_exit:
             return 0
 
-        cleaned = process_input_text(raw, config, logger, engine="text", confidence=1.0)
-        if not cleaned:
-            print("Yes? (type a command after 'jarvis')")
+
+def run_ui_mode(config: JarvisConfig, logger: logging.Logger) -> int:
+    """Start the local Windows Bridge and open the futuristic Web HUD."""
+    state = AssistantState(AssistantMode.IDLE_WAKE)
+    speaker = VoiceSpeaker(rate=config.voice_speed, muted=False, logger=logger)
+    dispatcher = CommandDispatcher(config=config, logger=logger, speaker=speaker, state=state)
+
+    server = start_hud_server(dispatcher, logger, open_browser=True)
+    if server is None:
+        logger.error("Failed to start HUD bridge on http://127.0.0.1:8765")
+        return 1
+
+    print("Jarvis Futuristic HUD running at http://127.0.0.1:8765 (Ctrl+C to stop).")
+    try:
+        while not state.stop_event.is_set():
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        logger.info("Stopping Jarvis HUD bridge.")
+    finally:
+        server.shutdown()
+    return 0
 
 
 def run_voice_mode(config: JarvisConfig, logger: logging.Logger) -> int:
-    """Run the offline wake-word -> STT listening loop."""
+    """Run the offline wake-word -> STT -> brain -> action -> TTS loop."""
     if config.privacy_mute:
         logger.info("Privacy mute is ON in config.json. Microphone will stay off.")
         return 0
 
     state = AssistantState(AssistantMode.IDLE_WAKE)
+    speaker = VoiceSpeaker(rate=config.voice_speed, muted=False, logger=logger)
+    dispatcher = CommandDispatcher(config=config, logger=logger, speaker=speaker, state=state)
+    hud_server = start_hud_server(dispatcher, logger, open_browser=False)
+
     model_path = ensure_vosk_model(
         config.resolve_path(config.vosk_model_path),
         config.vosk_model_url,
@@ -113,6 +99,8 @@ def run_voice_mode(config: JarvisConfig, logger: logging.Logger) -> int:
         logger=logger,
     )
 
+    dictation_active = False
+
     try:
         with MicrophoneStream(
             device=config.mic_device,
@@ -126,7 +114,7 @@ def run_voice_mode(config: JarvisConfig, logger: logging.Logger) -> int:
                 min_rms=config.min_speech_rms,
             )
             logger.info(
-                "Ready! Speech threshold=%.0f. Say '%s' + your command (Ctrl+C to quit).",
+                "Ready! Speech threshold=%.0f. Say '%s' + command (Ctrl+C to quit).",
                 speech_threshold,
                 config.wake_word,
             )
@@ -141,48 +129,89 @@ def run_voice_mode(config: JarvisConfig, logger: logging.Logger) -> int:
             )
 
             while not state.stop_event.is_set():
+                if state.is_muted():
+                    time.sleep(0.3)
+                    continue
+
                 state.mode = AssistantMode.IDLE_WAKE
-                wake_event = wake_detector.listen_once(
-                    mic,
-                    stop_check=state.stop_event.is_set,
-                )
+                wake_event = wake_detector.listen_once(mic, stop_check=state.stop_event.is_set)
                 if wake_event is None:
                     break
 
-                state.mode = AssistantMode.LISTENING
-                try:
-                    stt_result = capture_command_after_wake(
-                        mic=mic,
-                        wake_detection=wake_event,
-                        stt=stt,
-                        config=config,
-                        speech_threshold=speech_threshold,
-                        logger=logger,
-                        stop_check=state.stop_event.is_set,
-                    )
-                    if not stt_result.text:
-                        logger.info("Did not catch a command after wake word.")
-                        continue
+                # Process command + keep a 6-second follow-up conversation window
+                follow_up = False
+                while not state.stop_event.is_set():
+                    state.mode = AssistantMode.LISTENING
+                    if follow_up:
+                        pcm = record_until_silence(
+                            mic=mic,
+                            speech_threshold=speech_threshold,
+                            max_seconds=6.0,
+                            silence_seconds=config.silence_timeout_seconds,
+                            stop_check=state.stop_event.is_set,
+                        )
+                        stt_result = stt.transcribe(pcm) if pcm else None
+                    else:
+                        stt_result = capture_command_after_wake(
+                            mic=mic,
+                            wake_detection=wake_event,
+                            stt=stt,
+                            config=config,
+                            speech_threshold=speech_threshold,
+                            logger=logger,
+                            stop_check=state.stop_event.is_set,
+                        )
 
-                    process_input_text(
-                        stt_result.text,
-                        config,
-                        logger,
-                        engine=stt_result.engine,
-                        confidence=stt_result.confidence,
-                        strip_wake=False,
-                    )
-                except Exception as exc:
-                    # Never crash the listener on a single utterance failure.
-                    logger.exception("Error handling spoken utterance: %s", exc)
+                    if not stt_result or not stt_result.text:
+                        if not follow_up:
+                            logger.info("Did not catch a command after wake word.")
+                        break
+
+                    if dictation_active and "stop dictation" not in stt_result.text.lower():
+                        res = dispatcher.dispatch(
+                            f"type {stt_result.text}",
+                            engine=stt_result.engine,
+                            stt_confidence=stt_result.confidence,
+                            speak_reply=False,
+                        )
+                        print(f"Typed: {stt_result.text}")
+                    else:
+                        state.mode = AssistantMode.THINKING
+                        res = dispatcher.dispatch(
+                            stt_result.text,
+                            engine=stt_result.engine,
+                            stt_confidence=stt_result.confidence,
+                            speak_reply=True,
+                        )
+                        print(f"Jarvis> {res.reply}")
+
+                    if res.start_dictation:
+                        dictation_active = True
+                    if res.stop_dictation:
+                        dictation_active = False
+                    if res.should_exit:
+                        state.request_stop()
+                        break
+                    if res.should_sleep:
+                        break
+
+                    follow_up = True
     except KeyboardInterrupt:
         logger.info("Stopping Jarvis (Ctrl+C).")
+    finally:
+        if hud_server is not None:
+            hud_server.shutdown()
     return 0
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Jarvis - Offline-first Windows Voice Assistant (Stage 1)"
+        description="Jarvis - Offline-first Windows Voice Assistant"
+    )
+    parser.add_argument(
+        "--ui",
+        action="store_true",
+        help="Start the local Windows Bridge and open the futuristic Web HUD.",
     )
     parser.add_argument(
         "--text",
@@ -223,6 +252,8 @@ def main(argv: list[str] | None = None) -> int:
                 logger=logger,
             )
             return 0
+        if args.ui:
+            return run_ui_mode(config, logger)
         if args.text:
             return run_text_debug_mode(config, logger)
         return run_voice_mode(config, logger)

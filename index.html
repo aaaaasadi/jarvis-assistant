@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>J.A.R.V.I.S. // Offline-First Tactical Assistant</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Orbitron:wght@500;700;900&family=Rajdhani:wght@400;500;600;700&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="./web/styles.css" />
+</head>
+<body data-state="standby">
+  <div class="hud-backdrop" aria-hidden="true">
+    <div class="hud-grid"></div>
+    <div class="hud-vignette"></div>
+    <div class="hud-scanline"></div>
+  </div>
+
+  <div class="hud-shell">
+    <!-- TOP TELEMETRY BAR -->
+    <header class="hud-header panel">
+      <div class="brand-cluster">
+        <div class="brand-emblem" aria-hidden="true">
+          <span class="emblem-ring"></span>
+          <span class="emblem-dot"></span>
+        </div>
+        <div>
+          <div class="brand-title">J.A.R.V.I.S. <span class="brand-tag">MK-VII</span></div>
+          <div class="brand-sub">OFFLINE-FIRST WINDOWS ASSISTANT HUD</div>
+        </div>
+      </div>
+
+      <div class="telemetry-strip">
+        <div class="telemetry-pill" id="bridgePill" title="Connection to local Python Windows backend">
+          <span class="status-dot" id="bridgeDot"></span>
+          <span id="bridgeLabel">BROWSER MODE</span>
+        </div>
+        <div class="telemetry-pill" id="networkPill">
+          <span class="status-dot" id="networkDot"></span>
+          <span id="networkLabel">CHECKING NET</span>
+        </div>
+        <div class="telemetry-clock">
+          <span id="hudClock">--:--:--</span>
+          <span id="hudDate" class="clock-date">---</span>
+        </div>
+      </div>
+
+      <div class="header-controls">
+        <button class="hud-btn active" id="ttsToggleBtn" type="button" title="Toggle voice replies">
+          VOICE: ON
+        </button>
+        <button class="hud-btn" id="wakeToggleBtn" type="button" title="Continuous browser wake-word mode">
+          WAKE: OFF
+        </button>
+        <button class="hud-btn danger-outline" id="muteBtn" type="button" title="Privacy mute (stops mic completely)">
+          MUTE MIC
+        </button>
+        <button class="hud-btn accent" id="bridgeHelpBtn" type="button" title="Connect to Windows desktop backend">
+          WINDOWS LINK
+        </button>
+      </div>
+    </header>
+
+    <!-- MAIN 3-COLUMN TACTICAL GRID -->
+    <main class="hud-main">
+      <!-- LEFT: QUICK COMMANDS + BRIDGE + SYSTEM TELEMETRY -->
+      <aside class="hud-col left-col">
+        <section class="panel card">
+          <div class="panel-head">
+            <span class="panel-title">QUICK PROTOCOLS</span>
+            <span class="panel-code">CMD // 01</span>
+          </div>
+          <div class="protocol-group">
+            <div class="group-label">WEB &amp; INFO</div>
+            <div class="chip-grid">
+              <button class="chip-btn" data-cmd="open youtube">Open YouTube</button>
+              <button class="chip-btn" data-cmd="open github">Open GitHub</button>
+              <button class="chip-btn" data-cmd="weather">Live Weather</button>
+              <button class="chip-btn" data-cmd="who is Nikola Tesla">Wiki: Tesla</button>
+              <button class="chip-btn" data-cmd="what is 25 times 14">Calc 25 x 14</button>
+              <button class="chip-btn" data-cmd="tell me a joke">Tell a Joke</button>
+            </div>
+          </div>
+          <div class="protocol-group">
+            <div class="group-label">PRODUCTIVITY</div>
+            <div class="chip-grid">
+              <button class="chip-btn" data-cmd="start focus 25 minutes">25m Focus</button>
+              <button class="chip-btn" data-cmd="set timer 10 seconds">10s Test Timer</button>
+              <button class="chip-btn" data-cmd="take a note review stage 2 plan">Quick Note</button>
+              <button class="chip-btn" data-cmd="add todo test jarvis mic">Add To-Do</button>
+            </div>
+          </div>
+          <div class="protocol-group">
+            <div class="group-label">WINDOWS BRIDGE</div>
+            <div class="chip-grid">
+              <button class="chip-btn" data-cmd="tell me about my system">System Info</button>
+              <button class="chip-btn" data-cmd="battery status">Battery</button>
+              <button class="chip-btn" data-cmd="open calculator">Calculator</button>
+              <button class="chip-btn" data-cmd="open notepad">Notepad</button>
+              <button class="chip-btn" data-cmd="volume 50">Volume 50%</button>
+              <button class="chip-btn" data-cmd="help">Help</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel card">
+          <div class="panel-head">
+            <span class="panel-title">SYSTEM TELEMETRY</span>
+            <span class="panel-code" id="sysSourceTag">WEB API</span>
+          </div>
+          <div class="telemetry-grid">
+            <div class="metric-box">
+              <div class="metric-label">CPU / CORES</div>
+              <div class="metric-value" id="metricCpu">--</div>
+            </div>
+            <div class="metric-box">
+              <div class="metric-label">MEMORY</div>
+              <div class="metric-value" id="metricRam">--</div>
+            </div>
+            <div class="metric-box">
+              <div class="metric-label">BATTERY</div>
+              <div class="metric-value" id="metricBattery">--</div>
+            </div>
+            <div class="metric-box">
+              <div class="metric-label">PLATFORM</div>
+              <div class="metric-value" id="metricPlatform">WIN / WEB</div>
+            </div>
+          </div>
+          <div class="bridge-bar">
+            <span id="bridgeHint">Local Python bridge offline (Browser Mode active).</span>
+            <button class="mini-btn" id="reconnectBridgeBtn" type="button">SCAN</button>
+          </div>
+        </section>
+      </aside>
+
+      <!-- CENTER: ARC CORE VISUALIZER + RESPONSE + INPUT -->
+      <section class="hud-col center-col">
+        <section class="panel core-stage">
+          <div class="core-top-bar">
+            <div class="state-badge" id="stateBadge">STANDBY // READY</div>
+            <div class="confidence-readout" id="confidenceReadout">CONF: 100%</div>
+          </div>
+
+          <div class="reactor-wrap">
+            <button
+              class="reactor-trigger"
+              id="reactorBtn"
+              type="button"
+              aria-label="Activate microphone listening"
+              title="Click to speak a command"
+            >
+              <canvas id="reactorCanvas" width="420" height="420"></canvas>
+              <div class="reactor-overlay">
+                <span class="reactor-mic-label" id="reactorLabel">TAP TO SPEAK</span>
+              </div>
+            </button>
+          </div>
+
+          <div class="dialogue-panel">
+            <div class="dialogue-row">
+              <span class="dialogue-tag">HEARD</span>
+              <div class="dialogue-text muted-text" id="heardText">
+                Waiting for voice or typed command...
+              </div>
+            </div>
+            <div class="dialogue-row response-row">
+              <span class="dialogue-tag accent-tag">JARVIS</span>
+              <div class="dialogue-text" id="replyText">
+                Systems online. Ask naturally — for example, "can you pull up YouTube for me" or "what is 25 times 14".
+              </div>
+            </div>
+            <div class="action-link-bar" id="actionLinkBar" hidden></div>
+            <div class="confirm-bar" id="confirmBar" hidden>
+              <span class="confirm-msg" id="confirmMsg">Confirm action?</span>
+              <div class="confirm-actions">
+                <button class="hud-btn accent" id="confirmYesBtn" type="button">CONFIRM YES</button>
+                <button class="hud-btn danger-outline" id="confirmNoBtn" type="button">CANCEL</button>
+              </div>
+            </div>
+          </div>
+
+          <form class="command-form" id="commandForm" autocomplete="off">
+            <span class="prompt-glyph">&gt;_</span>
+            <input
+              id="commandInput"
+              type="text"
+              placeholder='Type natural command (e.g. "jarvis open youtube", "start focus 25 minutes")...'
+              aria-label="Command input"
+            />
+            <button class="hud-btn" id="micBtn" type="button" title="Listen via browser microphone">
+              MIC
+            </button>
+            <button class="hud-btn accent" type="submit">EXECUTE</button>
+          </form>
+        </section>
+      </section>
+
+      <!-- RIGHT: TIMERS + NOTES/TODO + EXECUTION LOG -->
+      <aside class="hud-col right-col">
+        <section class="panel card">
+          <div class="panel-head">
+            <span class="panel-title">TIMERS &amp; FOCUS</span>
+            <span class="panel-code" id="timerCount">0 ACTIVE</span>
+          </div>
+          <div class="timer-list" id="timerList">
+            <div class="empty-state">No active timers. Try "start focus 25 minutes".</div>
+          </div>
+        </section>
+
+        <section class="panel card workspace-card">
+          <div class="panel-head">
+            <div class="tab-switch" role="tablist">
+              <button class="tab-btn active" id="tabNotesBtn" type="button" data-tab="notes">NOTES</button>
+              <button class="tab-btn" id="tabTodosBtn" type="button" data-tab="todos">TO-DO</button>
+            </div>
+            <button class="mini-btn" id="clearTabBtn" type="button">CLEAR</button>
+          </div>
+
+          <form class="mini-form" id="quickItemForm">
+            <input id="quickItemInput" type="text" placeholder="Add note..." />
+            <button class="mini-btn accent-btn" type="submit">ADD</button>
+          </form>
+
+          <div class="item-list" id="notesList"></div>
+          <div class="item-list" id="todosList" hidden></div>
+        </section>
+
+        <section class="panel card log-card">
+          <div class="panel-head">
+            <span class="panel-title">EXECUTION LOG</span>
+            <button class="mini-btn" id="clearLogBtn" type="button">CLEAR</button>
+          </div>
+          <div class="log-feed" id="logFeed" aria-live="polite"></div>
+        </section>
+      </aside>
+    </main>
+  </div>
+
+  <!-- WINDOWS BRIDGE INFO MODAL -->
+  <div class="modal-backdrop" id="bridgeModal" hidden>
+    <div class="panel modal-card" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+      <div class="panel-head">
+        <span class="panel-title" id="modalTitle">CONNECT WINDOWS DESKTOP BRIDGE</span>
+        <button class="mini-btn" id="closeModalBtn" type="button">CLOSE</button>
+      </div>
+      <p class="modal-copy">
+        GitHub Pages runs safely inside your browser sandbox. Web search, YouTube, Wikipedia, weather, math, timers, notes, to-dos, and browser speech work right here. To control Windows apps, system volume, screenshots, files, and offline Vosk wake-word listening, start the local bridge on your Windows laptop:
+      </p>
+      <pre class="modal-code">.\.venv\Scripts\python.exe main.py --ui</pre>
+      <p class="modal-copy">
+        Once running on <code>http://127.0.0.1:8765</code>, click <strong>Scan Bridge</strong> below (or open <code>http://127.0.0.1:8765</code> directly) to link full Windows control.
+      </p>
+      <div class="modal-footer">
+        <button class="hud-btn accent" id="modalScanBtn" type="button">SCAN BRIDGE NOW</button>
+        <a class="hud-btn" href="https://github.com/aaaaasadi/jarvis-assistant" target="_blank" rel="noopener">
+          VIEW SOURCE ON GITHUB
+        </a>
+      </div>
+    </div>
+  </div>
+
+  <script src="./web/app.js"></script>
+</body>
+</html>

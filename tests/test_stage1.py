@@ -1,4 +1,4 @@
-"""Stage 1 unit tests that run without a microphone or downloaded model."""
+"""Unit tests for Stage 1 audio helpers, intent parsing, and safe command dispatch."""
 
 from __future__ import annotations
 
@@ -10,13 +10,18 @@ import unittest
 from array import array
 from pathlib import Path
 
+from actions import register_all_actions
 from audio.mic import compute_rms, downsample_pcm
+from audio.tts import VoiceSpeaker
 from audio.wake_word import contains_wake_word, normalize_phrase, strip_wake_word
+from brain.intent import clean_utterance, parse_intent
 from core.config import load_config
-from main import process_input_text, run_voice_mode
+from core.dispatcher import CommandDispatcher
+from core.registry import registry
+from main import run_voice_mode
 
 
-class Stage1Tests(unittest.TestCase):
+class JarvisCoreTests(unittest.TestCase):
     def test_wake_word_detection_and_stripping(self) -> None:
         aliases = ["hey jarvis", "ok jarvis"]
         self.assertTrue(contains_wake_word("Jarvis, hello!", "jarvis", aliases))
@@ -45,27 +50,51 @@ class Stage1Tests(unittest.TestCase):
         tone = array("h", [1000, -1000] * 80).tobytes()
         self.assertAlmostEqual(compute_rms(tone), 1000.0, places=2)
 
-        # Downsampling 48 kHz (480 samples) -> 16 kHz should yield 160 samples.
         src_48k = array("h", [500] * 480).tobytes()
         dst_16k = downsample_pcm(src_48k, src_rate=48000, dst_rate=16000)
         self.assertEqual(len(dst_16k), 160 * 2)
 
-    def test_load_config_and_text_pipeline(self) -> None:
+    def test_natural_intent_variants(self) -> None:
+        register_all_actions()
+        config = load_config()
+        for phrase in [
+            "open youtube",
+            "can you pull up youtube for me",
+            "jarvis launch youtube please",
+        ]:
+            match = parse_intent(phrase, config, registry)
+            self.assertEqual(match.action, "open_website")
+            self.assertEqual(match.target.lower(), "youtube")
+
+        self.assertEqual(clean_utterance("Jarvis could you tell me the time please?"), "tell me the time")
+
+        vol = parse_intent("jarvis set volume to sixty percent", config, registry)
+        self.assertEqual(vol.action, "volume_set")
+        self.assertEqual(vol.params["level"], 60)
+
+    def test_safe_dispatch_and_confirmation_gate(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             cfg_path = Path(tmp) / "config.json"
-            cfg_path.write_text('{"wake_word": "Jarvis"}', encoding="utf-8")
+            cfg_path.write_text('{"confirm_dangerous_actions": true}', encoding="utf-8")
             config = load_config(cfg_path)
-            self.assertEqual(config.wake_word, "jarvis")
 
-            logger = logging.getLogger("jarvis_test")
+            logger = logging.getLogger("jarvis_dispatch_test")
             logger.handlers.clear()
             logger.addHandler(logging.NullHandler())
 
-            buf = io.StringIO()
-            with contextlib.redirect_stdout(buf):
-                result = process_input_text("jarvis hello", config, logger)
-            self.assertEqual(result, "hello")
-            self.assertEqual(buf.getvalue().strip(), "hello")
+            speaker = VoiceSpeaker(muted=True, logger=logger)
+            dispatcher = CommandDispatcher(config=config, logger=logger, speaker=speaker)
+
+            calc = dispatcher.dispatch("what is 25 times 14", speak_reply=False)
+            self.assertEqual(calc.intent, "calculate")
+            self.assertIn("350", calc.reply)
+
+            danger = dispatcher.dispatch("shutdown pc", speak_reply=False)
+            self.assertTrue(danger.needs_confirmation)
+            self.assertIn("Are you sure", danger.reply)
+
+            cancelled = dispatcher.dispatch("no", speak_reply=False)
+            self.assertEqual(cancelled.intent, "cancelled")
 
     def test_privacy_mute_skips_voice_mode(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -75,7 +104,9 @@ class Stage1Tests(unittest.TestCase):
             logger = logging.getLogger("jarvis_mute_test")
             logger.handlers.clear()
             logger.addHandler(logging.NullHandler())
-            self.assertEqual(run_voice_mode(config, logger), 0)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                self.assertEqual(run_voice_mode(config, logger), 0)
 
 
 if __name__ == "__main__":

@@ -3,3 +3,5 @@ __pycache__/
 *.pyc
 models/
 data/*.log
+data/*.db
+

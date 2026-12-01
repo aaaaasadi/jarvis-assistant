@@ -1,9 +1,13 @@
-# Stage 1 dependencies (Windows 10/11, Python 3.12+)
-# sounddevice includes PortAudio binaries so you avoid PyAudio C++ build errors.
+# Core Stage 1 audio + offline wake word / STT (Windows 10/11, Python 3.12+)
 sounddevice>=0.4.6
-
-# vosk handles both low-CPU offline wake-word detection and offline speech-to-text.
 vosk>=0.3.45
-
-# Optional free Google recognizer fallback when offline confidence is low (uses sounddevice audio, no PyAudio needed).
 SpeechRecognition>=3.11.0
+
+# Brain, TTS, and Windows desktop control
+rapidfuzz>=3.9.0
+pyttsx3>=2.90
+psutil>=6.0.0
+Pillow>=10.0.0
+pycaw>=20240210
+pyautogui>=0.9.54
+pyperclip>=1.9.0
